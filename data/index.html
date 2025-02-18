@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <link rel="apple-touch-icon" href="app.png">
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+
+    <script src="jquery.js"></script>
+    <title>GeoLeaf</title>
+
+    <script>
+        $(document).ready(function () {
+            let ws, lastHeard;
+            let masterIp = null;
+            let sleep;
+            let favs = {};
+
+            function retitle(t) {
+                let nt = t.replace(/-[a-fA-F0-9]{6}/g, '')
+                    .replace(/([A-Z-]+)/g, ' $1').replace(/([A-Z][a-z])/g, ' $1');
+                console.log(nt);
+                $(document).prop('title', nt);
+                $('#title').html(nt);
+            }
+
+            function process(d) {
+                retitle(d.name);
+
+                $('.switch input').prop('checked', d.on);
+                $('#brightness').prop('value', d.brightness);
+                $('#effect').prop('value', d.effect);
+                $('#color').css('background-color', d.rgb);
+                $('#version').html(d.version);
+                masterIp = !d.isMaster ? d.masterIp : null;
+                sleep = d.sleep;
+                $('#sleep').css('background-color', sleep ? '#2196F3' : '#222');
+
+                if (d.hasOwnProperty('favs')) {
+                    favs = d.favs;
+                    console.log('Got new favs!', favs);
+                    $('#effect > option').each(function () {
+                        let v = $(this).html().replace(/^[^\w]*/, '');
+                        $(this).html((favs.hasOwnProperty($(this).val()) ? '&#9733 ' : '&#8199&#8198&#8198&#8198 ') + v);
+                    });
+                }
+
+                if (sleep > 0 && sleep < 18000) {
+                    let d = sleep/60;
+                    let msg = d <= 1 ? 'Fading to sleep' : 'Sleeping in ' + Math.ceil(d) + ' minutes';
+                    $('#error').html(msg).css('color', '#00afff');
+                } else {
+                    $('#error').html('&nbsp;').css('color', '#ffaf00');
+                }
+
+                let isFav = favs[d.effect];
+                $('#fav').css('background-color', isFav ? '#2196F3' : '#222');
+            }
+
+            function send(t, m) {
+                if (ws && ws.readyState === 1) {
+                    ws.send(t + "&" + m);
+                }
+            }
+
+            function markLive(on) {
+                $('#error').html(on ? '&nbsp;' : 'Disconnected').css('color', '#ffaf00');
+            }
+
+            function startWebSocket() {
+                lastHeard = new Date().getTime();
+                let port = location.port ? (parseInt(location.port) + 1) : 81;
+                ws = new WebSocket('ws://' + location.hostname + ':' + port + '/', ['arduino']);
+                console.log('Starting WebSocket', ws);
+
+                ws.onopen = function () {
+                    console.log('WebSocket connected');
+                    markLive(true);
+                    send("get", "all");
+                };
+
+                ws.onerror = function (error) {
+                    connectionLost('WebSocket error ' + error);
+                };
+
+                ws.onmessage = function (e) {
+                    lastHeard = new Date().getTime();
+                    let d = JSON.parse(e.data);
+                    console.log('Got message', d);
+                    if (d.version) {
+                        process(d);
+                    }
+                };
+            }
+
+            function checkWebSocket() {
+                // if (lastHeard < new Date().getTime() - 30000) {
+                if (ws && ws.readyState !== 1) {
+                    connectionLost('WebSocket went stale...');
+                    markLive(false);
+                    ws.close();
+                    startWebSocket();
+                }
+            }
+
+            function connectionLost(m) {
+                console.log(m || 'Connection error');
+                markLive(false);
+            }
+
+            $('#error').click(function () {
+                if (!ws || ws.readyState !== 1) {
+                    startWebSocket();
+                } else if (masterIp) {
+                    window.location.href = 'http://' + masterIp;
+                }
+            });
+
+            $('.switch input').click(function (e) {
+                 let on = $('.switch input').prop('checked');
+                 send("/power", on ? "on" : "off");
+                console.log(on ? 'Turned on' : 'Turned off');
+
+                let bc = $('#brightness');
+                if (on && bc.prop('value') === '0') {
+                    bc.prop('value', '64');
+                    send("/brightness", bc.prop('value'));
+                }
+            });
+
+            $('#brightness').change(function (e) {
+                let b = this.value;
+                send("/brightness", b);
+                console.log('Brightness: ', b);
+            });
+
+            $('#effect').change(function (e) {
+                let f = this.value;
+                send("/effect", f);
+                console.log('Effect: ', f);
+            });
+
+            $('input[type=color]').change(function (e) {
+                let f = $(this).val();
+                $('#color').css('background-color', f);
+                send("/rgb", f);
+                console.log('RGB: ', f);
+            });
+
+            $('#sleep').click(function (e) {
+                if (ws && ws.readyState === 1) {
+                    ws.send("/sleep&" + (!sleep ? 'on' : 'off'));
+                }
+                $('#sleep').css('background-color', !sleep ? '#2196F3' : '#222');
+                console.log('Sleep: ', !sleep);
+            });
+
+            $('#fav').click(function (e) {
+                send("/fav", "toggle");
+                let o = $('#effect option:selected').first();
+                let f = !favs.hasOwnProperty(o.val());
+                let v = o.html().replace(/^[^\w]*/, '');
+                o.html((f ? '&#9733 ' : '&#8199&#8198&#8198&#8198 ') + v);
+                $('#fav').css('background-color', f ? '#2196F3' : '#222');
+                console.log('Fav: ', f);
+            });
+
+            $('#sched input[type=time]').change(function (e) {
+                if (ws && ws.readyState === 1) {
+                    ws.send("/" + $(this).attr('id') + "&" + $(this).val() + ".");
+                }
+            });
+
+            $('label[for="front"]').css('background', '#2196F3');
+
+            startWebSocket();
+            setInterval(checkWebSocket, 3000);
+        });
+    </script>
+
+    <style>
+        body {
+            margin: 0px;
+            background: #444;
+            font-family: Arial, Helvetica, Sans-Serif, serif;
+        }
+        .ui-content {
+            text-align: center;
+        }
+
+        #title {
+            font-size: 32px;
+            font-weight: bold;
+            color: #ccc;
+        }
+
+        #error {
+            position: relative;
+            display: inline-block;
+            width: 300px;
+            height: 32px;
+            padding: 8px 8px 0px 8px;
+            background-color: #444;
+            color: #ffaf00;
+            font-size: 18px;
+        }
+
+        .switch {
+            position: relative;
+            display: inline-block;
+            width: 100px;
+            height: 40px;
+            margin: 16px;
+        }
+
+        .switch input {
+            opacity: 0;
+            width: 0;
+            height: 0;
+        }
+
+        .slider {
+            position: absolute;
+            cursor: pointer;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background-color: #ccc;
+            -webkit-transition: .4s;
+            transition: .2s;
+        }
+
+        .slider:before {
+            position: absolute;
+            content: "";
+            height: 32px;
+            width: 32px;
+            left: 4px;
+            bottom: 4px;
+            background-color: white;
+            -webkit-transition: .4s;
+            transition: .2s;
+        }
+
+        input:checked + .slider {
+            background-color: #2196F3;
+        }
+
+        input:focus + .slider {
+            box-shadow: 0 0 1px #2196F3;
+        }
+
+        input:checked + .slider:before {
+            -webkit-transform: translateX(60px);
+            -ms-transform: translateX(60px);
+            transform: translateX(60px);
+        }
+
+        .slider.round {
+            border-radius: 34px;
+        }
+
+        .slider.round:before {
+            border-radius: 50%;
+        }
+
+
+        .brightnesscontainer {
+            position: relative;
+            display: inline-block;
+            width: 300px;
+        }
+
+        .brightness {
+            -webkit-appearance: none;
+            width: 300px;
+            height: 6px;
+            border-radius: 5px;
+            background: #ccc;
+            outline: none;
+            opacity: 0.7;
+            -webkit-transition: .2s;
+            transition: opacity .2s;
+            margin: 16px 0px;
+        }
+
+        .brightness::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 25px;
+            height: 25px;
+            border-radius: 50%;
+            background: #2196F3;
+            cursor: pointer;
+        }
+
+        .brightness::-moz-range-thumb {
+            width: 25px;
+            height: 25px;
+            border-radius: 50%;
+            background: #2196F3;
+            color: #0cff16;
+            cursor: pointer;
+        }
+
+
+        .effectcontainer {
+            margin-top: 16px;
+            position: relative;
+            display: inline-block;
+            border: 0px;
+            border-radius: 8px;
+            background: #ccc;
+            overflow:hidden;
+        }
+
+        .effectcontainer select {
+            -webkit-border-radius: 8px;
+            font-size: 18px;
+            background: #ccc;
+            border: 0px;
+            width: 300px;
+            height: 40px;
+            outline: none;
+            text-align-last: center;
+            text-align: center;
+        }
+
+        #icons {
+            margin: 32px 16px;
+        }
+
+        #pallette {
+            display: inline-block;
+            margin: 0px 16px;
+        }
+
+        #color {
+            position: relative;
+            width: 32px;
+            height: 32px;
+            background-color: #f00;
+            border: 2px solid #777;
+            border-radius: 50%;
+            padding: 8px;
+            top: -20px;
+        }
+
+        .toggle {
+            display: inline-block;
+            width: 32px;
+            height: 32px;
+            border: 2px solid #777;
+            border-radius: 50%;
+            padding: 8px;
+            margin: 8px;
+        }
+
+        #sleep {
+            background-color: #333;
+            background-image: url('sleep.png');
+            background-repeat: no-repeat, repeat;
+            background-position: 7px 6px;
+        }
+
+        #fav {
+            background-color: #333;
+            background-image: url('fav.png');
+            background-repeat: no-repeat, repeat;
+            background-position: 6px 4px;
+        }
+
+        #settings {
+            margin: 48px 16px 16px 16px;
+        }
+
+        #version {
+            font-style: italic;
+            color: #aaa;
+        }
+    </style>
+</head>
+<body>
+    <div data-role="main" class="ui-content">
+        <p>
+        <div id="title">GeoLeaf</div>
+        <p>
+        <p>
+        <div id="error"></div>
+        <p>
+        <div>
+            <label class="switch">
+                <input type="checkbox">
+                <span class="slider round"></span>
+            </label>
+        </div>
+        <p>
+        <div class="brightnesscontainer">
+            <input type="range" min="0" max="255" value="0" class="brightness" id="brightness">
+        </div>
+        <p>
+        <div class="effectcontainer">
+            <select id="effect">
+                <option value="random">All Effects</option>
+                <option value="fav_random">All Favorites &#9733</option>
+<!--                <option value="sr_random">All Sound Reactive Effects &#9836</option>-->
+<!--                <option value="nsr_random">All Non-Sound Reactive Effects</option>-->
+<!--                <option value="sr_rawaudio">Raw Audio &#9836</option>-->
+<!--                <option value="sr_pixel">Pixel &#9836</option>-->
+<!--                <option value="sr_pixels">Pixels &#9836</option>-->
+<!--                <option value="sr_ripple">Ripple &#9836</option>-->
+<!--                <option value="sr_matrix">Matrix Down &#9836</option>-->
+<!--                <option value="sr_matrixup">Matrix Up &#9836</option>-->
+<!--                <option value="sr_onesine">One Sine &#9836</option>-->
+<!--                <option value="sr_fire">Fire &#9836</option>-->
+<!--                <option value="sr_splitfire">Split Fire &#9836</option>-->
+<!--                <option value="sr_rainbowg">Rainbow Glitter &#9836</option>-->
+<!--                <option value="sr_rainbowbit">Rainbow Bit &#9836</option>-->
+<!--                <option value="sr_besin">Besin &#9836</option>-->
+<!--                <option value="sr_fillnoise">Fill Noise &#9836</option>-->
+<!--                <option value="sr_plasma">Plasma &#9836</option>-->
+                <option value="glitter">Glitter</option>
+                <option value="confetti">Confetti</option>
+                <option value="cycle">Slow Cycle</option>
+                <option value="fire">Fire</option>
+                <option value="noise">Noise</option>
+                <option value="blendwave">Blend Wave</option>
+                <option value="dotbeat">Dot Beat</option>
+                <option value="plasma">Plasma</option>
+                <option value="gradient">Gradient</option>
+                <option value="vibrancy">Vibrancy</option>
+                <option value="pacifica">Pacifica</option>
+                <option value="murica">Tricolore</option>
+                <option value="embers">Embers</option>
+                <option value="twinklefairy">Fairy Lights</option>
+                <option value="twinkleplain">Twinkle Plain</option>
+                <option value="twinklefox">Twinkle Festive</option>
+                <option value="bpm">Beats</option>
+                <option value="juggle">Juggle</option>
+                <option value="sinelon">Particle</option>
+                <option value="rainbow">Rainbow</option>
+                <option value="rainbowg">Rainbbow with Glitter</option>
+                <option value="pride">Pride</option>
+                <option value="solid">Solid Color</option>
+                <option value="test">Test Pattern</option>
+            </select>
+        </div>
+        <p>
+        <div id="icons">
+            <div id="fav" class="toggle"></div>
+            <div id="pallette"><input type="color" name="color" id="color" value="#ff0000"/></div>
+            <div id="sleep" class="toggle"></div>
+        </div>
+        <div>
+            <p>
+            <div id="settings"><a href="/update" border="0"><img src="gears.png"/></a></div>
+            <div id="version">2019.05.15.001</div>
+        </div>
+</body>
+</html>
+
