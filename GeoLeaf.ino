@@ -11,7 +11,7 @@
 
 #define LED_LIGHTS      "GeoLeaf"
 #define SW_UPDATE_URL   "http://iot.vachuska.com/GeoLeaf.ino.bin"
-#define SW_VERSION      "2025.02.17.004"
+#define SW_VERSION      "2025.08.11.001"
 
 #define STATE      "/cfg/state"
 #define FAVS       "/cfg/favs"
@@ -135,8 +135,12 @@ void setup() {
     gizmo.beginSetup(LED_LIGHTS, SW_VERSION, "gizmo123");
     gizmo.setUpdateURL(SW_UPDATE_URL, onUpdate);
 
-    gizmo.httpServer()->on("/on", handleOn);
-    gizmo.httpServer()->on("/off", handleOff);
+    gizmo.httpServer()->on("/on", HTTP_OPTIONS, handleOn);
+    gizmo.httpServer()->on("/on", HTTP_GET, handleOn);
+    gizmo.httpServer()->on("/off", HTTP_OPTIONS, handleOff);
+    gizmo.httpServer()->on("/off", HTTP_GET, handleOff);
+    gizmo.httpServer()->on("/power", HTTP_OPTIONS, handlePowerState);
+    gizmo.httpServer()->on("/power", HTTP_GET, handlePowerState);
     gizmo.httpServer()->on("/leds", handleLEDConfig);
     gizmo.setupWebRoot();
     setupWebSocket();
@@ -174,14 +178,36 @@ void setupWebSocket() {
     Serial.println("WebSocket server setup.");
 }
 
+// Common CORS headers
+void sendCorsHeaders() {
+    gizmo.httpServer()->sendHeader("Access-Control-Allow-Origin", "*"); // Adjust for production
+    gizmo.httpServer()->sendHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+    gizmo.httpServer()->sendHeader("Access-Control-Allow-Headers", "Content-Type");
+    gizmo.httpServer()->sendHeader("Access-Control-Max-Age", "86400");
+}
+
+void handleOptions() {
+    sendCorsHeaders();
+    gizmo.httpServer()->send(204); // No Content for OPTIONS
+}
+
 void handleOn() {
-    processCallback("/power", "on", &strip);
-    gizmo.httpServer()->send(200, "text/plain", "on\n");
+    handlePower(true);
 }
 
 void handleOff() {
-    processCallback("/power", "off", &strip);
-    gizmo.httpServer()->send(200, "text/plain", "off\n");
+    handlePower(false);
+}
+
+void handlePower(bool on) {
+    sendCorsHeaders();
+    processCallback("/power", on ? "on" : "off", &strip);
+    gizmo.httpServer()->send(200, "text/plain", on ? "on" : "off");
+}
+
+void handlePowerState() {
+    sendCorsHeaders();
+    gizmo.httpServer()->send(200, "text/plain", strip.on ? "on" : "off");
 }
 
 void handleLEDConfig() {
