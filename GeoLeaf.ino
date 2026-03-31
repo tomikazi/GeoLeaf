@@ -3,8 +3,6 @@
 #include <WebSocketsServer.h>
 
 #include <Bounce2.h>
-#include <A4988.h>
-#include <SyncDriver.h>
 #include <FS.h>
 
 #include <FastLED.h>
