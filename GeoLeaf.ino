@@ -9,7 +9,7 @@
 
 #define LED_LIGHTS      "GeoLeaf"
 #define SW_UPDATE_URL   "http://iot.vachuska.com/GeoLeaf.ino.bin"
-#define SW_VERSION      "2025.08.11.001"
+#define SW_VERSION      "2026.03.31.001"
 
 #define STATE      "/cfg/state"
 #define FAVS       "/cfg/favs"
@@ -23,6 +23,11 @@
 #define COLOR_ORDER             GRB
 #define BRIGHTNESS              96
 #define FRAMES_PER_SECOND       60
+
+// ESP8266 + WS2812B: keep WiFi responsive by capping LED output rate.
+#ifndef LED_FPS
+#define LED_FPS                 30
+#endif
 
 CRGB leds[LED_COUNT];
 
@@ -55,6 +60,11 @@ struct StripRec {
     bool on;
     CRGB color;
     uint8_t brightness;
+    uint8_t outBrightness;
+    uint8_t fadeFrom;
+    uint8_t fadeTo;
+    uint32_t fadeStartMs;
+    uint16_t fadeDurationMs;
     CRGB *leds;
     Pattern *pattern;
     uint8_t hue;
@@ -72,6 +82,7 @@ byte data[LED_COUNT];
 
 Strip strip = {
         .on = true, .color = CRGB::Red, .brightness = BRIGHTNESS,
+        .outBrightness = BRIGHTNESS, .fadeFrom = BRIGHTNESS, .fadeTo = BRIGHTNESS, .fadeStartMs = 0, .fadeDurationMs = 0,
         .leds = &leds[0], .pattern = NULL, .hue = 0, .count = LED_COUNT, .ctl = NULL,
         .currentPalette = CRGBPalette16(PartyColors_p), .targetPalette = CRGBPalette16(PartyColors_p),
         .currentBlending = LINEARBLEND, .randomMode = NOT_RANDOM,
@@ -101,6 +112,69 @@ uint32_t sleepTime = 0;
 uint32_t sleepDimmer = 100;
 
 #define EVERY_X_MILLIS(T, N)  if (T < millis()) { T = millis() + N;
+
+static uint32_t nextLedFrameAt = 0;
+
+static void startBrightnessFade(Strip *strip, uint8_t target, uint16_t durationMs) {
+    strip->fadeFrom = strip->outBrightness;
+    strip->fadeTo = target;
+    strip->fadeStartMs = millis();
+    strip->fadeDurationMs = durationMs;
+}
+
+static void updateBrightnessFade(Strip *strip, uint32_t now) {
+    if (strip->fadeDurationMs == 0) {
+        strip->outBrightness = strip->fadeTo;
+        return;
+    }
+
+    const uint32_t elapsed = now - strip->fadeStartMs;
+    if (elapsed >= strip->fadeDurationMs) {
+        strip->outBrightness = strip->fadeTo;
+        strip->fadeDurationMs = 0;
+        return;
+    }
+
+    const int32_t from = (int32_t)strip->fadeFrom;
+    const int32_t to = (int32_t)strip->fadeTo;
+    const int32_t diff = to - from;
+    const int32_t b = from + (diff * (int32_t)elapsed) / (int32_t)strip->fadeDurationMs;
+    strip->outBrightness = (uint8_t)constrain(b, 0, 255);
+}
+
+static uint8_t computeOutputBrightness(const Strip *strip) {
+    uint32_t b = strip->outBrightness;
+    if (sleepDimmer < 100) {
+        b = (sleepDimmer * b) / 100;
+    }
+    return (uint8_t)b;
+}
+
+static void showLEDsCapped(Strip *strip) {
+    const uint32_t frameMs = (LED_FPS > 0) ? (1000UL / (uint32_t)LED_FPS) : 0;
+    if (frameMs == 0) {
+        const uint8_t target = strip->on ? strip->brightness : 0;
+        strip->fadeTo = target;
+        updateBrightnessFade(strip, millis());
+        strip->ctl->showLeds(computeOutputBrightness(strip));
+        return;
+    }
+
+    const uint32_t now = millis();
+    if ((int32_t)(now - nextLedFrameAt) >= 0) {
+        nextLedFrameAt = now + frameMs;
+        const uint8_t target = strip->on ? strip->brightness : 0;
+        if (strip->fadeDurationMs == 0 && strip->fadeTo != target) {
+            strip->fadeTo = target;
+            strip->outBrightness = target;
+        }
+        updateBrightnessFade(strip, now);
+        if (!strip->on && strip->outBrightness == 0) {
+            fill_solid(strip->leds, strip->count, CRGB::Black);
+        }
+        strip->ctl->showLeds(computeOutputBrightness(strip));
+    }
+}
 
 // LED Patterns
 #include "simple.h"
@@ -168,6 +242,11 @@ void setupLED() {
     loadState();
     loadFavorites();
     loadLEDConfig();
+
+    // Initialize output brightness ramp to current state after loading config.
+    strip.fadeDurationMs = 0;
+    strip.fadeTo = strip.on ? strip.brightness : 0;
+    strip.outBrightness = strip.fadeTo;
 }
 
 void setupWebSocket() {
@@ -268,6 +347,7 @@ void publishState(const char *topic, const char *value) {
 // Command processors
 void processOnOff(const char *value, Strip *strip) {
     strip->on = !strcmp(value, "on");
+    startBrightnessFade(strip, strip->on ? strip->brightness : 0, 1000);
     publishState("state", strip->on ? "on" : "off");
 }
 
@@ -310,6 +390,7 @@ void processColor(const char *value, Strip *strip, boolean turnOn) {
 void processBrightness(const char *value, Strip *strip) {
     strip->brightness = atoi(value);
     strip->on = strip->brightness != 0;
+    startBrightnessFade(strip, strip->on ? strip->brightness : 0, 1000);
     publishState("brightness/state", value);
 }
 
@@ -464,13 +545,16 @@ void handleLEDs(Strip *strip) {
         EVERY_X_MILLIS(strip->t1, renderPause)
             strip->pattern->renderer(strip);
             handleStatusIndicator(strip);
-            strip->ctl->showLeds(
-                    sleepDimmer < 100 ? (uint8_t)((sleepDimmer * strip->brightness) / 100) : strip->brightness);
         }
     } else {
-        eblend(strip, strip->on ? strip->color : CRGB::Black, 0, strip->count);
+        if (strip->on) {
+            eblend(strip, strip->color, 0, strip->count);
+        } else if (strip->outBrightness == 0) {
+            eblend(strip, CRGB::Black, 0, strip->count);
+        } else {
+            // Fade-out in progress: preserve last pixels so the brightness ramp is visible.
+        }
 //        strip->leds[0] = WiFi.status() != WL_CONNECTED ? CRGB::Red : strip->leds[0];
-        strip->ctl->showLeds(strip->brightness);
     }
 
     // Change the target palette to a 'related colours' palette every 5 seconds.
@@ -574,6 +658,7 @@ void loop() {
     }
 
     wsServer.loop();
+    yield();
 
     EVERY_N_MILLIS(250) {
         if (!gestureError) {
@@ -586,6 +671,8 @@ void loop() {
     }
 
     handleLEDs(&strip);
+    showLEDsCapped(&strip);
+    yield();
 }
 
 void finishWiFiConnect() {
